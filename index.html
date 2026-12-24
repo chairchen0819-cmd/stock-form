@@ -678,7 +678,7 @@ function computeUsage() {
   var d = state.data, by = {}, order = [];
   d.specs.forEach(function (sp) {
     var n = state.counts[sp.code] || 0; if (!n) return;
-    (d.recipes[sp.name] || []).forEach(function (x) {
+    (d.recipes[sp.code] || d.recipes[sp.name] || []).forEach(function (x) {
       var k = x.category + '|' + x.group;
       if (!(k in by)) { by[k] = 0; order.push(x); }
       by[k] = addQty(by[k], mulQty(mulQty(n, sp.perDay), x.ratio) / 100);
@@ -699,7 +699,7 @@ function machineRowsHtml(t) {
     return '<div class="row mrow" id="sp-' + esc(sp.code) + '"><div class="lab"><span class="bn">' + esc(sp.name) + '</span>　<span class="sub" style="display:inline">每台每日 ' + fmt(sp.perDay) + ' kg</span></div>' +
       '<button type="button" class="step" data-step="-1" data-code="' + esc(sp.code) + '" aria-label="減一台">－</button>' +
       '<label class="qty"><input inputmode="numeric" autocomplete="off" data-mcode="' + esc(sp.code) + '" aria-label="' + esc(t + ' ' + sp.name) + ' 開機台數" value="' + (n == null ? '' : n) + '"><span class="unit">台</span></label>' +
-      '<button type="button" class="step" data-step="1" data-code="' + esc(sp.code) + '" aria-label="加一台">＋</button>' +
+      '<button type="button" class="step" data-step="1" data-code="' + esc(sp.code) + '" aria-label="加一台"' + (sp.phasing ? ' disabled' : '') + '>＋</button>' +
       '<button type="button" class="step swap" data-swap="' + esc(sp.code) + '" aria-label="把一台' + esc(sp.name) + '換成別的規格">換</button></div>' +
       '<div class="rowflags" id="mf-' + esc(sp.code) + '"></div>';
   }).join('');
@@ -711,7 +711,7 @@ function redrawMachineRows() {
 /* 規格挑選：mode='swap' 把來源規格的 1 台換到選中的規格；mode='add' 選中的規格加 1 台。只列同機型。 */
 function openPicker(mode, type, fromCode) {
   var from = fromCode ? specByCode(fromCode) : null;
-  var pool = state.data.specs.filter(function (sp) { return sp.type === type && sp.code !== fromCode && (mode === 'swap' || !state.shown[sp.code]); });
+  var pool = state.data.specs.filter(function (sp) { return sp.type === type && !sp.phasing && sp.code !== fromCode && (mode === 'swap' || !state.shown[sp.code]); });
   var title = mode === 'swap' ? '把 1 台「' + esc(from.name) + '」換成：' : '加開哪個規格？<span class="hint">（' + esc(type) + '）</span>';
   document.getElementById('pickBody').innerHTML = '<h3>' + title + '</h3>' +
     '<input class="pickq" id="pickq" type="search" placeholder="輸入規格名稱搜尋，例如 812" autocomplete="off" aria-label="搜尋規格">' +
@@ -792,11 +792,12 @@ function refreshMachine() {
     row.classList.toggle('edited', n != null && n !== sp.count);
     row.querySelector('[data-swap]').disabled = !n;
     document.getElementById('mf-' + sp.code).innerHTML = n == null ? '<span class="flag low">請填 0 以上的整數</span>'
-      : n !== sp.count ? '<span class="flag big">原本 ' + sp.count + ' 台 → ' + n + ' 台</span>' : '';
+      : n !== sp.count ? '<span class="flag big">原本 ' + sp.count + ' 台 → ' + n + ' 台</span>' : sp.phasing ? '<span class="flag big">已停產，機台換好請按「換」</span>' : '';
   });
+  var over = d.specs.some(function (sp) { return sp.phasing && state.counts[sp.code] > sp.count; }); // 停產中只能減（後端也會擋）
   document.getElementById('usage').innerHTML = usageRows(computeUsage());
-  document.getElementById('prog').innerHTML = '開機合計 <b>' + all + '</b> 台';
-  document.getElementById('submit').disabled = bad || !validDate(document.getElementById('eff').value) || state.busy;
+  document.getElementById('prog').innerHTML = over ? '停產中的規格不能再加開' : '開機合計 <b>' + all + '</b> 台';
+  document.getElementById('submit').disabled = bad || over || !validDate(document.getElementById('eff').value) || state.busy;
 }
 function openMachineConfirm(quick) {
   var d = state.data, eff = document.getElementById('eff').value;
@@ -840,10 +841,10 @@ function normBrand(s) { return String(s || '').replace(/\s+/g, '').toLowerCase()
 
 function renderApply() {
   var d = state.data;
-  var kind = ['brand', 'adjust'].indexOf(param('kind')) >= 0 ? param('kind') : 'spec', type = param('type');
+  var kind = ['brand', 'adjust', 'swap'].indexOf(param('kind')) >= 0 ? param('kind') : 'spec', type = param('type');
   state.ap = { kind: kind, type: d.types.indexOf(type) >= 0 ? type : '', perDay: '',
                recipe: [{ key: '', ratio: '' }], gkey: '', brand: '', y: yarnPrefill(param('name') || ''),
-               adj: { code: '', perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '', eff: d.today, reason: '' } }; // recipe＝null 代表配方不改
+               adj: { code: '', yk: '', pitchSel: '', pitchOther: '', perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '', eff: d.today, reason: '' } }; // recipe＝null 代表配方不改
   var Y = yarnOpts(), y = state.ap.y;
   var sel = function (list, cur, unit) {
     return '<option value="">請選擇</option>' + list.map(function (v) { return '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(v + unit) + '</option>'; }).join('') +
@@ -856,7 +857,7 @@ function renderApply() {
   state.note = '';
   document.getElementById('meta').textContent = d.name + '・送出後由管理者審核，核准後會用 LINE 通知你';
   var html = '<div class="extra" style="margin:0 0 12px"><span class="lbl">要申報什麼？</span><div class="datebar">' +
-    '<button type="button" class="chip" data-kind="spec">新的紗規格</button><button type="button" class="chip" data-kind="adjust">已有的規格要調整</button><button type="button" class="chip" data-kind="brand">原料多一家廠牌</button></div></div>';
+    '<button type="button" class="chip" data-kind="spec">新的紗規格</button><button type="button" class="chip" data-kind="adjust">已有的規格要調整</button><button type="button" class="chip" data-kind="swap">換刀距／換新品號</button><button type="button" class="chip" data-kind="brand">原料多一家廠牌</button></div></div>';
   html += '<div id="apSpec">' +
     '<div class="extra"><span class="lbl">哪一種機台？</span><div class="datebar">' + d.types.map(function (t) {
       return '<button type="button" class="chip" data-type="' + esc(t) + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' +
@@ -882,9 +883,13 @@ function renderApply() {
     '<div class="extra"><label for="abrand">新廠牌與型號</label><input class="pickq" id="abrand" maxlength="40" autocomplete="off" placeholder="例如 台化 S1003"><div class="apwarn" id="abdup"></div></div>' +
     '</div>';
   html += '<div id="apAdjust">' +
-    '<div class="extra"><label for="jcode">要調整哪一個規格？</label><select class="pickq" id="jcode">' + adjustOptions() + '</select>' +
-      '<div id="jnow"></div><p class="hint">號數、大小、刀距、顏色不一樣＝另一個規格，請改按「新的紗規格」。</p></div>' +
-    '<div id="jbody"><div class="extra"><span class="lbl">要改成什麼？<span class="hint">（只填要改的，沒改的空白）</span></span>' +
+    '<div class="extra"><label for="jcode" id="jcodel"></label><select class="pickq" id="jcode">' + adjustOptions() + '</select>' +
+      '<div id="jnow"></div><p class="hint" id="jhint"></p></div>' +
+    '<div id="jbody"><div class="extra" id="jswap"><span class="lbl">新的品號</span>' +
+      '<span class="ylbl">種類</span><div class="datebar">' + Y.kinds.map(function (k) { return '<button type="button" class="chip" data-jyk="' + esc(k) + '">' + esc(k) + '</button>'; }).join('') + '</div>' +
+      '<label class="ylbl" for="jpitch">新刀距</label><select class="pickq" id="jpitch">' + sel(Y.pitches, '', ' mm') + '</select>' +
+      '<div id="jpitchO" hidden><label class="qty" style="width:100%;max-width:none"><input id="jpitchv" inputmode="decimal" autocomplete="off" aria-label="其他新刀距" placeholder="例如 7.5"><span class="unit">mm</span></label></div></div>' +
+    '<div class="extra"><span class="lbl" id="jwhat"></span>' +
       '<label class="ylbl" for="jper">每台每日用料</label><div><label class="qty" style="width:100%;max-width:none"><input id="jper" inputmode="decimal" autocomplete="off"><span class="unit">kg</span></label></div>' +
       '<span class="ylbl">倍數 <span class="hint">（下限～上限）</span></span>' + range('jrlo', 'jrhi', '倍數', ['', '']) +
       '<span class="ylbl">丹尼 <span class="hint">（下限～上限）</span></span>' + range('jdlo', 'jdhi', '丹尼', ['', '']) +
@@ -903,6 +908,7 @@ function renderApply() {
     var k = e.target.closest('[data-kind]'); if (k) { state.ap.kind = k.dataset.kind; return refreshApply(); }
     var t = e.target.closest('[data-type]'); if (t) { state.ap.type = t.dataset.type; return refreshApply(); }
     var yk = e.target.closest('[data-yk]'); if (yk) { state.ap.y.kind = yk.dataset.yk; return refreshApply(); }
+    var jyk = e.target.closest('[data-jyk]'); if (jyk) { state.ap.adj.yk = jyk.dataset.jyk; return refreshApply(); }
     var ys = e.target.closest('[data-ysz]'); if (ys) { state.ap.y.size = ys.dataset.ysz; return refreshApply(); }
     var del = e.target.closest('[data-rdel]');
     if (del) { state.ap.recipe.splice(Number(del.dataset.rdel), 1); if (!state.ap.recipe.length) state.ap.recipe.push({ key: '', ratio: '' }); drawRecipe(); return refreshApply(); }
@@ -920,7 +926,7 @@ function renderApply() {
   app.addEventListener('input', function (e) {
     var t = e.target, ap = state.ap;
     var yMap = { anum: 'num', apitchv: 'pitchOther', acolorv: 'colorOther', arlo: 'rLo', arhi: 'rHi', adlo: 'dLo', adhi: 'dHi' };
-    var jMap = { jper: 'perDay', jrlo: 'rLo', jrhi: 'rHi', jdlo: 'dLo', jdhi: 'dHi', jeff: 'eff', jreason: 'reason' };
+    var jMap = { jper: 'perDay', jrlo: 'rLo', jrhi: 'rHi', jdlo: 'dLo', jdhi: 'dHi', jeff: 'eff', jreason: 'reason', jpitchv: 'pitchOther' };
     if (yMap[t.id]) ap.y[yMap[t.id]] = t.value;
     else if (jMap[t.id]) ap.adj[jMap[t.id]] = t.value;
     else if (t.matches('[data-jr]')) ap.adj.recipe[Number(t.dataset.jr)].ratio = t.value;
@@ -935,10 +941,11 @@ function renderApply() {
     if (t.matches('[data-ri]')) state.ap.recipe[Number(t.dataset.ri)].key = t.value;
     else if (t.matches('[data-ji]')) state.ap.adj.recipe[Number(t.dataset.ji)].key = t.value;
     else if (t.id === 'jcode') { // 換規格：清掉前一個規格填到一半的數字，避免張冠李戴
-      Object.assign(state.ap.adj, { code: t.value, perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '' });
-      ['jper', 'jrlo', 'jrhi', 'jdlo', 'jdhi'].forEach(function (id) { document.getElementById(id).value = ''; });
+      Object.assign(state.ap.adj, { code: t.value, yk: '', pitchSel: '', pitchOther: '', perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '' });
+      ['jper', 'jrlo', 'jrhi', 'jdlo', 'jdhi', 'jpitch', 'jpitchv'].forEach(function (id) { document.getElementById(id).value = ''; });
       drawAdjRecipe();
     }
+    else if (t.id === 'jpitch') state.ap.adj.pitchSel = t.value;
     else if (t.id === 'agroup') state.ap.gkey = t.value;
     else if (t.id === 'apitch') state.ap.y.pitchSel = t.value;
     else if (t.id === 'acolor') state.ap.y.colorSel = t.value;
@@ -962,7 +969,7 @@ function adjustSpec() { return (state.data.adjust || []).filter(function (x) { r
 function adjustOptions() {
   return '<option value="">請選擇</option>' + state.data.types.map(function (t) {
     return '<optgroup label="' + esc(t) + '">' + (state.data.adjust || []).filter(function (x) { return x.type === t; }).map(function (x) {
-      return '<option value="' + esc(x.code) + '">' + esc(x.name) + '（' + esc(x.code) + '）</option>'; }).join('') + '</optgroup>';
+      return '<option value="' + esc(x.code) + '">' + esc(x.name + (x.pitch ? '　刀距 ' + x.pitch : '')) + '（' + esc(x.code) + '）</option>'; }).join('') + '</optgroup>';
   }).join('');
 }
 function recipeLabel(list) { return list.map(function (x) { return x.group + ' ' + fmt(x.ratio) + '%'; }).join('、') || '（沒有）'; }
@@ -979,10 +986,17 @@ function recipeState(list) {
 function recipePayload(rows) { return rows.map(function (r) { var g = groupByKey(r.key); return { category: g.category, group: g.group, ratio: parseQty(r.ratio) }; }); }
 /* 回傳 { ok, msg, sp, changes（[項目, 原本, 改成]）, payload } */
 function checkAdjust() {
-  var d = state.data, a = state.ap.adj, sp = adjustSpec(), L = yarnOpts().limits, changes = [], err = '';
-  if (!sp) return { ok: false, msg: '請選要調整的規格' };
-  var p = { kind: 'adjust', code: sp.code, type: sp.type, name: sp.name, perDay: '', recipe: [], ratioLo: '', ratioHi: '', denierLo: '', denierHi: '', effDate: a.eff, reason: a.reason.trim(), note: state.note };
-  if (a.perDay.trim() !== '') {
+  var d = state.data, a = state.ap.adj, sp = adjustSpec(), L = yarnOpts().limits, changes = [], err = '', swap = state.ap.kind === 'swap';
+  if (!sp) return { ok: false, msg: swap ? '請選要換掉的規格' : '請選要調整的規格' };
+  var p = { kind: swap ? 'swap' : 'adjust', code: sp.code, type: sp.type, name: sp.name, perDay: '', recipe: [], ratioLo: '', ratioHi: '', denierLo: '', denierHi: '', effDate: a.eff, reason: a.reason.trim(), note: state.note };
+  if (swap) { // 換新品號：種類、新刀距必填；倍數、丹尼沒有舊紀錄可沿用就要填（規則同後端 validateSpecSwap_）
+    var np = specNum(a.pitchSel === '其他' ? a.pitchOther : a.pitchSel, '新刀距', L.pitch), known = function (k) { return sp.limits[k + '下限'] != null; };
+    err = !a.yk ? '請選種類（PP／PE）' : !a.pitchSel ? '請選新刀距' : np.err || '';
+    if (!err) { p.yarnKind = a.yk; p.pitch = np.v; changes.push(['刀距', sp.pitch ? sp.pitch + ' mm' : '（品號看不出來）', pitchText(np.v) + ' mm']); }
+    if (!err && !known('倍數') && !a.rLo.trim() && !a.rHi.trim()) err = '請填倍數（02 要用）';
+    if (!err && !known('丹尼') && !a.dLo.trim() && !a.dHi.trim()) err = '請填丹尼（02 要用）';
+  }
+  if (!err && a.perDay.trim() !== '') {
     var n = parseQty(a.perDay);
     if (n == null) err = '用料請填數字';
     else if (n !== sp.perDay) { p.perDay = n; changes.push(['每台每日用料', fmt(sp.perDay) + ' kg', fmt(n) + ' kg']); }
@@ -1005,14 +1019,22 @@ function checkAdjust() {
   if (!err && !changes.length) err = '還沒改到任何項目';
   if (!err && !(/^\d{4}-\d{2}-\d{2}$/.test(a.eff) && a.eff >= d.minDate && a.eff <= (d.maxEffDate || d.today))) err = '請選開始日期（' + md(d.minDate) + '～' + md(d.maxEffDate || d.today) + '）';
   if (!err && !p.reason) err = '請填調整原因';
-  return { ok: !err, msg: err || '改 ' + changes.length + ' 項，可以送出', sp: sp, changes: changes, payload: p, rs: rs };
+  return { ok: !err, msg: err || (swap ? '可以送出' : '改 ' + changes.length + ' 項，可以送出'), sp: sp, changes: changes, payload: p, rs: rs };
 }
 function refreshAdjust(c) {
   var a = state.ap.adj, sp = adjustSpec(), at = function (id) { return document.getElementById(id); };
+  var swap = state.ap.kind === 'swap';
+  at('jcodel').textContent = swap ? '要換掉哪一個舊規格？' : '要調整哪一個規格？';
+  at('jhint').textContent = swap ? '名稱不變，只換品號。核准後舊的不能再開機或抽紗，但舊紗用完前還是要盤點。'
+    : '只是換刀距，請按「換刀距／換新品號」；號數、大小、顏色不一樣＝另一個規格，請按「新的紗規格」。';
+  at('jswap').hidden = !swap;
+  at('jwhat').innerHTML = swap ? '其他有變的 <span class="hint">（' + (sp && sp.limits['倍數下限'] == null ? '倍數、丹尼要填，其餘' : '') + '空白＝跟舊的一樣）</span>' : '要改成什麼？<span class="hint">（只填要改的，沒改的空白）</span>';
+  at('jpitchO').hidden = a.pitchSel !== '其他';
+  app.querySelectorAll('[data-jyk]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.jyk === a.yk)); });
   at('jbody').hidden = !sp;
   if (!sp) { at('jnow').innerHTML = ''; return; }
-  var twin = state.data.adjust.filter(function (x) { return x.name === sp.name && x.code !== sp.code; });
-  at('jnow').innerHTML = '<div class="apname">目前：每台每日用料 <b>' + fmt(sp.perDay) + ' kg</b><br>配方：' + esc(recipeLabel(sp.recipe)) +
+  var twin = state.data.adjust.filter(function (x) { return !swap && !sp.own && !x.own && x.name === sp.name && x.code !== sp.code; }); // 共用配方的才會一起改
+  at('jnow').innerHTML = '<div class="apname">' + (sp.pitch ? '刀距 ' + esc(sp.pitch) + ' mm<br>' : '') + '目前：每台每日用料 <b>' + fmt(sp.perDay) + ' kg</b><br>配方：' + esc(recipeLabel(sp.recipe)) +
     '<br>倍數：' + esc(limitLabel(sp.limits, '倍數')) + '　丹尼：' + esc(limitLabel(sp.limits, '丹尼')) + '</div>';
   at('jper').placeholder = '目前 ' + fmt(sp.perDay);
   at('jrbtn').textContent = a.recipe ? '配方不改了' : '配方要改（帶入目前配方）';
@@ -1075,7 +1097,7 @@ function checkApply() {
     var dup = g && brand && g.brands.some(function (b) { return normBrand(b) === normBrand(brand); });
     return { ok: !!g && !!brand && !dup, dup: dup, group: g, msg: !g ? '請選原料' : !brand ? '請填新廠牌' : dup ? '這家廠牌已經有了' : '可以送出' };
   }
-  if (ap.kind === 'adjust') return checkAdjust();
+  if (ap.kind === 'adjust' || ap.kind === 'swap') return checkAdjust();
   var yc = yarnCheck(), name = yc.name;
   var dupSpec = !!name && d.specs.some(function (sp) { return sp.type === ap.type && sp.name === name; });
   var reuseOk = !!name && d.recipeNames.indexOf(name) >= 0;
@@ -1095,8 +1117,9 @@ function refreshApply() {
   app.querySelectorAll('[data-type]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.type === ap.type)); });
   document.getElementById('apSpec').hidden = ap.kind !== 'spec';
   document.getElementById('apBrand').hidden = ap.kind !== 'brand';
-  document.getElementById('apAdjust').hidden = ap.kind !== 'adjust';
-  if (ap.kind === 'adjust') refreshAdjust(c);
+  var adj = ap.kind === 'adjust' || ap.kind === 'swap';
+  document.getElementById('apAdjust').hidden = !adj;
+  if (adj) refreshAdjust(c);
   else if (ap.kind === 'spec') {
     var y = ap.y, yc = c.yc;
     app.querySelectorAll('[data-yk]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.yk === y.kind)); });
@@ -1106,7 +1129,7 @@ function refreshApply() {
     document.getElementById('aname').innerHTML = yc.name
       ? '規格名稱：<b>' + esc(yc.name) + '</b>' + (yc.fullName ? '<br>02 品名規格：<b>' + esc(yc.fullName) + '</b>' : '')
       : '<span class="hint">填好號數、大小、顏色，這裡會自動組出規格名稱與 02 品名規格</span>';
-    document.getElementById('adup').textContent = c.dupSpec ? '「' + ap.type + ' ' + yc.name + '」已經有了，請回機台表單按「＋ 加開其他規格」搜尋。' : '';
+    document.getElementById('adup').textContent = c.dupSpec ? '「' + ap.type + ' ' + yc.name + '」已經有了，請回機台表單按「＋ 加開其他規格」搜尋。只是換刀距的話，請按上面的「換刀距／換新品號」。' : '';
     document.getElementById('areuse').textContent = c.reuseOk ? '（另一種機台已有同名規格，可以不填，會沿用它的配方）' : '（每種原料占幾 %，加起來要 100）';
     var s = document.getElementById('asum');
     s.textContent = c.filled.length ? (c.sum == null ? '' : '加總 ' + fmt(c.sum) + '%') : '';
@@ -1122,7 +1145,7 @@ function refreshApply() {
 function applyPayload() {
   var ap = state.ap, c = checkApply();
   if (ap.kind === 'brand') return { kind: 'brand', category: c.group.category, group: c.group.group, brand: ap.brand.trim(), note: state.note };
-  if (ap.kind === 'adjust') return c.payload;
+  if (ap.kind === 'adjust' || ap.kind === 'swap') return c.payload;
   return Object.assign({ kind: 'spec', type: ap.type, name: c.name, fullName: c.yc.fullName, perDay: ap.perDay.trim() === '' ? '' : parseQty(ap.perDay), note: state.note,
            recipe: recipePayload(c.filled) },
            c.yc.payload); // 後端會用 02 欄位重新組名稱，name／fullName 只給確認畫面與示範模式用
@@ -1130,7 +1153,7 @@ function applyPayload() {
 function openApplyConfirm() {
   var p = applyPayload(), h = '<h3>確認送出申報？</h3>';
   if (p.kind === 'brand') h += '<table class="tbl"><tr><td>原料</td><td class="n">' + esc(p.group) + '</td></tr><tr><td>新廠牌</td><td class="n">' + esc(p.brand) + '</td></tr></table>';
-  else if (p.kind === 'adjust') h += '<div>' + esc(p.type + '　' + p.name) + '</div><table class="tbl">' + checkApply().changes.map(function (x) {
+  else if (p.kind === 'adjust' || p.kind === 'swap') h += '<div>' + (p.kind === 'swap' ? '換新品號　' : '') + esc(p.type + '　' + p.name) + '</div><table class="tbl">' + checkApply().changes.map(function (x) {
       return '<tr class="c"><td colspan="2">' + esc(x[0]) + '</td></tr><tr class="g"><td>原本</td><td class="n" style="white-space:normal">' + esc(x[1]) + '</td></tr>' +
         '<tr class="g"><td>改成</td><td class="n" style="white-space:normal"><b>' + esc(x[2]) + '</b></td></tr>'; }).join('') +
       '<tr class="c"><td>開始日期</td><td class="n">' + esc(p.effDate) + '</td></tr><tr><td>原因</td><td class="n" style="white-space:normal">' + esc(p.reason) + '</td></tr></table>';
@@ -1141,7 +1164,8 @@ function openApplyConfirm() {
     '<tr><td>每台每日用料</td><td class="n">' + (p.perDay === '' ? '未填' : fmt(p.perDay) + ' kg') + '</td></tr></table>' +
     '<div class="sec">配方</div>' + (p.recipe.length ? '<table class="tbl">' + p.recipe.map(function (x) {
       return '<tr><td>' + esc(x.group) + '</td><td class="n">' + fmt(x.ratio) + '%</td></tr>'; }).join('') + '</table>' : '<div>沿用同名規格的配方</div>');
-  h += '<p class="hint">' + (p.kind === 'adjust' ? '送出後要等管理者核准才會生效，舊的規格紀錄會保留。' : '送出後要等管理者核准才會出現在表單裡。') + '</p>';
+  h += '<p class="hint">' + (p.kind === 'swap' ? '沒列出的都跟舊的一樣。管理者核准並編好新品號才會生效；舊紗用完前，盤點還是會列出舊規格。' :
+    p.kind === 'adjust' ? '送出後要等管理者核准才會生效，舊的規格紀錄會保留。' : '送出後要等管理者核准才會出現在表單裡。') + '</p>';
   showDialog(h, function () {
     state.busy = true; refreshApply();
     var btn = document.getElementById('submit'); btn.textContent = '送出中…';
@@ -1176,7 +1200,8 @@ function yFieldsOf(h) {
 /* 套用上次的值（全部欄位＋規格、丹尼數） */
 function yFillLast(h) {
   var st = state.y.hosts[h.host];
-  if (h.last) { st.specCode = h.last.specCode; st.denier = h.last.denier == null ? '' : String(h.last.denier); }
+  if (h.last) { st.specCode = state.data.specs.some(function (sp) { return sp.code === h.last.specCode; }) ? h.last.specCode : ''; // 已停產就要重選
+     st.denier = h.last.denier == null ? '' : String(h.last.denier); }
   yFieldsOf(h).forEach(function (x) { if (x.spot && st.v[x.key] !== undefined) return; st.v[x.key] = x.last == null || x.last === '' ? '' : String(x.last); }); // 抽查格不覆蓋已打的值
 }
 function yInit(plant) {
@@ -1631,13 +1656,16 @@ function demoCall(action, extra) {
         { pitch: 4.3, name: '14大', pallets: 2.5 }, { pitch: 6.5, name: '806大', pallets: null }] } }));
     if (action === 'init' && extra.form === 'yarnstock') return ok(Object.assign(base, { form: 'yarnstock', name: '示範組長', lastTime: '2026-11-01 16:20:00', lastBy: '示範組長', max: 999,
       notify: ['陳課長', '林副理'], specs: [{ code: '311040109202', type: '高速型', group: '刀距 4.0mm', pitch: 4, name: '920小', last: 3 }, { code: '311043100141', type: '高速型', group: '刀距 4.3mm', pitch: 4.3, name: '14大', last: 0 },
-        { code: '311043108601', type: '高速型', group: '刀距 4.3mm', pitch: 4.3, name: '860大', last: null, spot: true }, { code: '311065108061', type: '傳統型', group: '刀距 6.5mm', pitch: 6.5, name: '806大', last: null }] }));
+        { code: '311043108601', type: '高速型', group: '刀距 4.3mm', pitch: 4.3, name: '860大', last: null, spot: true },
+        { code: '311043108602', type: '高速型', group: '刀距 4.3mm', pitch: 4.3, name: '860小（停產中）', last: 1.5 }, { code: '311045108602', type: '高速型', group: '刀距 4.5mm', pitch: 4.5, name: '860小', last: 2 }, { code: '311065108061', type: '傳統型', group: '刀距 6.5mm', pitch: 6.5, name: '806大', last: null }] }));
     if (action === 'submitYarnStock') return ok({ ok: true, batchId: 'S-DEMO', rows: extra.entries.length, total: extra.entries.reduce(function (a, e) { return addQty(a, e.pallets); }, 0), notified: 2 });
     if (action === 'init' && extra.form === 'machine') ok(Object.assign(base, { form: 'machine', name: '示範班長', lastTime: '2026-11-02 08:05:00', lastBy: '示範班長', specs: [
         { code: 'T-A', type: '傳統型', name: '規格A', perDay: 300, count: 3 }, { code: 'T-B', type: '傳統型', name: '規格B', perDay: 250, count: 2 },
         { code: 'T-C', type: '傳統型', name: '規格C', perDay: 200, count: 0 },
-        { code: 'H-A', type: '高速型', name: '規格A', perDay: 600, count: 1 }, { code: 'H-C', type: '高速型', name: '規格C', perDay: 500, count: 0 }],
-      recipes: { '規格A': [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }],
+        { code: 'H-A', type: '高速型', name: '規格A', perDay: 600, count: 1 }, { code: 'H-C', type: '高速型', name: '規格C', perDay: 500, count: 0 },
+        { code: '311043108602', type: '高速型', name: '860小（刀距4.3・停產中）', perDay: 500, count: 2, phasing: true }, { code: '311045108602', type: '高速型', name: '860小（刀距4.5）', perDay: 520, count: 1 }],
+      recipes: { '311043108602': [{ category: 'PP', group: 'PP 均聚粒', ratio: 100 }], '311045108602': [{ category: 'PP', group: 'PP 均聚粒', ratio: 80 }, { category: 'PE', group: 'HDPE 粒', ratio: 20 }],
+                 '規格A': [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }],
                  '規格B': [{ category: 'PP', group: 'PP 共聚粒', ratio: 85 }, { category: '碳酸鈣', group: '碳酸鈣母料', ratio: 13 }, { category: '色母', group: '白色母', ratio: 2 }],
                  '規格C': [{ category: 'PP', group: 'PP 均聚粒', ratio: 80 }, { category: 'PE', group: 'LLDPE 粒', ratio: 20 }] } }));
     else if (action === 'init' && extra.form === 'receive') ok(Object.assign(base, { form: 'receive', items: items, voidDays: 7, recent: [
@@ -1678,11 +1706,12 @@ function demoCall(action, extra) {
         maxEffDate: addDays(today, 60), adjust: [
           { code: 'T-A', type: '傳統型', name: '規格A', perDay: 300, limits: {}, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }] },
           { code: 'H-A', type: '高速型', name: '規格A', perDay: 600, limits: {}, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }] },
-          { code: '311040109202', type: '高速型', name: '920小', perDay: 500, limits: { '倍數下限': 5.6, '倍數上限': 5.7, '丹尼下限': 830, '丹尼上限': 850 }, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 100 }] }],
+          { code: '311043108602', type: '高速型', name: '860小', pitch: '4.3', perDay: 500, limits: {}, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 100 }] },
+          { code: '311040109202', type: '高速型', name: '920小', pitch: '4.0', perDay: 500, limits: { '倍數下限': 5.6, '倍數上限': 5.7, '丹尼下限': 830, '丹尼上限': 850 }, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 100 }] }],
         mine: [{ time: '2026-11-01 10:00:00', title: '新規格「高速型 規格B」', status: '已核准', reason: '' }] }));
     }
     else if (action === 'submitApply') ok({ ok: true, applyId: 'DEMO-A' + Date.now().toString().slice(-6),
-      title: extra.kind === 'adjust' ? '規格調整「' + extra.type + ' ' + extra.name + '」' : extra.kind === 'brand' ? '新廠牌「' + extra.group + '／' + extra.brand + '」' : '新規格「' + extra.type + ' ' + extra.name + '」' });
+      title: extra.kind === 'swap' ? '換新品號「' + extra.type + ' ' + extra.name + '」' : extra.kind === 'adjust' ? '規格調整「' + extra.type + ' ' + extra.name + '」' : extra.kind === 'brand' ? '新廠牌「' + extra.group + '／' + extra.brand + '」' : '新規格「' + extra.type + ' ' + extra.name + '」' });
     else if (action === 'init') ok(Object.assign(base, { form: 'stock', items: items, ledger: ledger, bigChangeRatio: 0.5, categories: [
         { category: 'PP', cycle: 7, due: true, lastTime: '2026-10-27 09:30:00' }, { category: 'PE', cycle: 7, due: true, lastTime: '2026-10-27 09:30:00' },
         { category: '碳酸鈣', cycle: 14, due: false, lastTime: '2026-10-27 09:30:00' }, { category: '色母', cycle: 30, due: false, lastTime: '2026-10-20 09:30:00' }] }));
