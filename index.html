@@ -219,7 +219,7 @@ function param(name) {
 }
 var DEMO = CONFIG.FORCE_DEMO || param('demo') === '1';
 var FORM = ['machine', 'receive', 'apply', 'yarn', 'yarnstock', 'view', 'denier'].indexOf(param('form')) >= 0 ? param('form') : 'stock';
-var TITLES = { stock: '庫存盤點', receive: '進貨登錄', machine: '機台開機狀況', apply: '申報新規格／新廠牌', yarn: '抽紗機數據', yarnstock: '庫存紗盤點', view: '查詢', denier: '丹尼回報' };
+var TITLES = { stock: '庫存盤點', receive: '進貨登錄', machine: '機台開機狀況', apply: '申報規格／廠牌', yarn: '抽紗機數據', yarnstock: '庫存紗盤點', view: '查詢', denier: '丹尼回報' };
 document.title = TITLES[FORM];
 document.getElementById('title').textContent = TITLES[FORM];
 
@@ -823,7 +823,7 @@ function openMachineConfirm(quick) {
 }
 
 /* ================================================================
-   四、申報新規格／新廠牌（送出後只進「申報紀錄」，管理者核准才生效）
+   四、申報新規格／新廠牌／既有規格調整（送出後只進「申報紀錄」，管理者核准才生效）
    ================================================================ */
 function gkey(g) { return g.category + '|' + g.group; }
 function groupByKey(k) { return state.data.groups.filter(function (g) { return gkey(g) === k; })[0]; }
@@ -840,9 +840,10 @@ function normBrand(s) { return String(s || '').replace(/\s+/g, '').toLowerCase()
 
 function renderApply() {
   var d = state.data;
-  var kind = param('kind') === 'brand' ? 'brand' : 'spec', type = param('type');
+  var kind = ['brand', 'adjust'].indexOf(param('kind')) >= 0 ? param('kind') : 'spec', type = param('type');
   state.ap = { kind: kind, type: d.types.indexOf(type) >= 0 ? type : '', perDay: '',
-               recipe: [{ key: '', ratio: '' }], gkey: '', brand: '', y: yarnPrefill(param('name') || '') };
+               recipe: [{ key: '', ratio: '' }], gkey: '', brand: '', y: yarnPrefill(param('name') || ''),
+               adj: { code: '', perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '', eff: d.today, reason: '' } }; // recipe＝null 代表配方不改
   var Y = yarnOpts(), y = state.ap.y;
   var sel = function (list, cur, unit) {
     return '<option value="">請選擇</option>' + list.map(function (v) { return '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(v + unit) + '</option>'; }).join('') +
@@ -855,7 +856,7 @@ function renderApply() {
   state.note = '';
   document.getElementById('meta').textContent = d.name + '・送出後由管理者審核，核准後會用 LINE 通知你';
   var html = '<div class="extra" style="margin:0 0 12px"><span class="lbl">要申報什麼？</span><div class="datebar">' +
-    '<button type="button" class="chip" data-kind="spec">新的紗規格</button><button type="button" class="chip" data-kind="brand">原料多一家廠牌</button></div></div>';
+    '<button type="button" class="chip" data-kind="spec">新的紗規格</button><button type="button" class="chip" data-kind="adjust">已有的規格要調整</button><button type="button" class="chip" data-kind="brand">原料多一家廠牌</button></div></div>';
   html += '<div id="apSpec">' +
     '<div class="extra"><span class="lbl">哪一種機台？</span><div class="datebar">' + d.types.map(function (t) {
       return '<button type="button" class="chip" data-type="' + esc(t) + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' +
@@ -880,6 +881,17 @@ function renderApply() {
     '<div class="extra"><label for="agroup">哪一種原料？</label><select class="pickq" id="agroup">' + groupOptions('') + '</select><div class="hint" id="abrands"></div></div>' +
     '<div class="extra"><label for="abrand">新廠牌與型號</label><input class="pickq" id="abrand" maxlength="40" autocomplete="off" placeholder="例如 台化 S1003"><div class="apwarn" id="abdup"></div></div>' +
     '</div>';
+  html += '<div id="apAdjust">' +
+    '<div class="extra"><label for="jcode">要調整哪一個規格？</label><select class="pickq" id="jcode">' + adjustOptions() + '</select>' +
+      '<div id="jnow"></div><p class="hint">號數、大小、刀距、顏色不一樣＝另一個規格，請改按「新的紗規格」。</p></div>' +
+    '<div id="jbody"><div class="extra"><span class="lbl">要改成什麼？<span class="hint">（只填要改的，沒改的空白）</span></span>' +
+      '<label class="ylbl" for="jper">每台每日用料</label><div><label class="qty" style="width:100%;max-width:none"><input id="jper" inputmode="decimal" autocomplete="off"><span class="unit">kg</span></label></div>' +
+      '<span class="ylbl">倍數 <span class="hint">（下限～上限）</span></span>' + range('jrlo', 'jrhi', '倍數', ['', '']) +
+      '<span class="ylbl">丹尼 <span class="hint">（下限～上限）</span></span>' + range('jdlo', 'jdhi', '丹尼', ['', '']) +
+      '<span class="ylbl">配方</span><button type="button" class="btn" id="jrbtn"></button>' +
+      '<div id="jrbox" hidden><div id="jrecipe"></div><button type="button" class="addbtn" id="jaddr" style="border-top:0">＋ 再加一種原料</button><div class="apsum" id="jsum"></div></div></div>' +
+    '<div class="extra"><label for="jeff">哪一天開始用新的？</label><div class="datebar"><input type="date" id="jeff" value="' + d.today + '" min="' + d.minDate + '" max="' + (d.maxEffDate || d.today) + '"></div></div>' +
+    '<div class="extra"><label for="jreason">為什麼調整？<span class="hint">（必填，以後查得到）</span></label><textarea id="jreason" maxlength="200" placeholder="例如 客戶要求加重、換料後斷紗"></textarea></div></div></div>';
   html += '<div class="extra"><label for="note">備註 <span class="hint">（選填，例如哪個客戶要的、什麼時候開機）</span></label><textarea id="note" maxlength="500"></textarea></div>';
   if (d.mine && d.mine.length) html += '<div class="extra"><span class="lbl">我最近的申報</span><ul class="mine" style="margin:0;padding-left:20px">' + d.mine.map(function (m) {
     var cls = m.status === '已核准' ? ' ok' : m.status === '已退回' ? ' no' : '';
@@ -894,12 +906,24 @@ function renderApply() {
     var ys = e.target.closest('[data-ysz]'); if (ys) { state.ap.y.size = ys.dataset.ysz; return refreshApply(); }
     var del = e.target.closest('[data-rdel]');
     if (del) { state.ap.recipe.splice(Number(del.dataset.rdel), 1); if (!state.ap.recipe.length) state.ap.recipe.push({ key: '', ratio: '' }); drawRecipe(); return refreshApply(); }
+    var jd = e.target.closest('[data-jdel]');
+    if (jd) { state.ap.adj.recipe.splice(Number(jd.dataset.jdel), 1); if (!state.ap.adj.recipe.length) state.ap.adj.recipe.push({ key: '', ratio: '' }); drawAdjRecipe(); return refreshApply(); }
+    if (e.target.id === 'jaddr') { state.ap.adj.recipe.push({ key: '', ratio: '' }); drawAdjRecipe(); return refreshApply(); }
+    if (e.target.id === 'jrbtn') { // 開＝帶入目前配方來改；關＝配方不改
+      var js = adjustSpec();
+      state.ap.adj.recipe = state.ap.adj.recipe ? null : js.recipe.map(function (x) { return { key: gkey(x), ratio: String(x.ratio) }; });
+      if (state.ap.adj.recipe && !state.ap.adj.recipe.length) state.ap.adj.recipe.push({ key: '', ratio: '' });
+      drawAdjRecipe(); return refreshApply();
+    }
     if (e.target.id === 'aaddr') { state.ap.recipe.push({ key: '', ratio: '' }); drawRecipe(); refreshApply(); }
   });
   app.addEventListener('input', function (e) {
     var t = e.target, ap = state.ap;
     var yMap = { anum: 'num', apitchv: 'pitchOther', acolorv: 'colorOther', arlo: 'rLo', arhi: 'rHi', adlo: 'dLo', adhi: 'dHi' };
+    var jMap = { jper: 'perDay', jrlo: 'rLo', jrhi: 'rHi', jdlo: 'dLo', jdhi: 'dHi', jeff: 'eff', jreason: 'reason' };
     if (yMap[t.id]) ap.y[yMap[t.id]] = t.value;
+    else if (jMap[t.id]) ap.adj[jMap[t.id]] = t.value;
+    else if (t.matches('[data-jr]')) ap.adj.recipe[Number(t.dataset.jr)].ratio = t.value;
     else if (t.id === 'aper') ap.perDay = t.value;
     else if (t.id === 'abrand') ap.brand = t.value;
     else if (t.id === 'note') state.note = t.value;
@@ -909,6 +933,12 @@ function renderApply() {
   app.addEventListener('change', function (e) {
     var t = e.target;
     if (t.matches('[data-ri]')) state.ap.recipe[Number(t.dataset.ri)].key = t.value;
+    else if (t.matches('[data-ji]')) state.ap.adj.recipe[Number(t.dataset.ji)].key = t.value;
+    else if (t.id === 'jcode') { // 換規格：清掉前一個規格填到一半的數字，避免張冠李戴
+      Object.assign(state.ap.adj, { code: t.value, perDay: '', recipe: null, rLo: '', rHi: '', dLo: '', dHi: '' });
+      ['jper', 'jrlo', 'jrhi', 'jdlo', 'jdhi'].forEach(function (id) { document.getElementById(id).value = ''; });
+      drawAdjRecipe();
+    }
     else if (t.id === 'agroup') state.ap.gkey = t.value;
     else if (t.id === 'apitch') state.ap.y.pitchSel = t.value;
     else if (t.id === 'acolor') state.ap.y.colorSel = t.value;
@@ -918,12 +948,80 @@ function renderApply() {
   document.getElementById('submit').onclick = openApplyConfirm;
   refreshApply();
 }
-function drawRecipe() {
-  document.getElementById('arecipe').innerHTML = state.ap.recipe.map(function (r, i) {
-    return '<div class="row rrow"><select data-ri="' + i + '" aria-label="第 ' + (i + 1) + ' 種原料">' + groupOptions(r.key) + '</select>' +
-      '<label class="qty"><input data-rr="' + i + '" inputmode="decimal" autocomplete="off" aria-label="第 ' + (i + 1) + ' 種原料比例" value="' + esc(r.ratio) + '"><span class="unit">%</span></label>' +
-      '<button type="button" class="step" data-rdel="' + i + '" aria-label="刪掉這一種原料">×</button></div>';
+function drawRecipe() { document.getElementById('arecipe').innerHTML = recipeRows(state.ap.recipe, 'ri', 'rr', 'rdel'); }
+function drawAdjRecipe() { document.getElementById('jrecipe').innerHTML = recipeRows(state.ap.adj.recipe || [], 'ji', 'jr', 'jdel'); }
+function recipeRows(list, sel, num, del) {
+  return list.map(function (r, i) {
+    return '<div class="row rrow"><select data-' + sel + '="' + i + '" aria-label="第 ' + (i + 1) + ' 種原料">' + groupOptions(r.key) + '</select>' +
+      '<label class="qty"><input data-' + num + '="' + i + '" inputmode="decimal" autocomplete="off" aria-label="第 ' + (i + 1) + ' 種原料比例" value="' + esc(r.ratio) + '"><span class="unit">%</span></label>' +
+      '<button type="button" class="step" data-' + del + '="' + i + '" aria-label="刪掉這一種原料">×</button></div>';
   }).join('');
+}
+/* ---- 既有規格調整（V15，Chair 2026/12/23）：規則與後端 validateSpecAdjust_ 相同 ---- */
+function adjustSpec() { return (state.data.adjust || []).filter(function (x) { return x.code === state.ap.adj.code; })[0]; }
+function adjustOptions() {
+  return '<option value="">請選擇</option>' + state.data.types.map(function (t) {
+    return '<optgroup label="' + esc(t) + '">' + (state.data.adjust || []).filter(function (x) { return x.type === t; }).map(function (x) {
+      return '<option value="' + esc(x.code) + '">' + esc(x.name) + '（' + esc(x.code) + '）</option>'; }).join('') + '</optgroup>';
+  }).join('');
+}
+function recipeLabel(list) { return list.map(function (x) { return x.group + ' ' + fmt(x.ratio) + '%'; }).join('、') || '（沒有）'; }
+function limitLabel(lim, k) { return lim[k + '下限'] == null ? '看 02 紗種規格表' : lim[k + '下限'] + '～' + lim[k + '上限']; }
+/* 配方列檢查：{ rows, sum, err }（新規格與調整共用同一套規則） */
+function recipeState(list) {
+  var filled = list.filter(function (r) { return r.key || String(r.ratio).trim() !== ''; });
+  var half = filled.some(function (r) { return !r.key || parseQty(r.ratio) == null || !(parseQty(r.ratio) > 0 && parseQty(r.ratio) <= 100); });
+  var keys = filled.map(function (r) { return r.key; }), twice = keys.some(function (k, i) { return k && keys.indexOf(k) !== i; });
+  var sum = half ? null : filled.reduce(function (a, r) { return addQty(a, parseQty(r.ratio)); }, 0);
+  return { rows: filled, sum: sum, half: half, twice: twice,
+           err: !filled.length ? '請填配方' : half ? '配方每一列都要選原料、填比例' : twice ? '配方有重複的原料' : sum !== 100 ? '配方加總 ' + fmt(sum) + '%，要剛好 100%' : '' };
+}
+function recipePayload(rows) { return rows.map(function (r) { var g = groupByKey(r.key); return { category: g.category, group: g.group, ratio: parseQty(r.ratio) }; }); }
+/* 回傳 { ok, msg, sp, changes（[項目, 原本, 改成]）, payload } */
+function checkAdjust() {
+  var d = state.data, a = state.ap.adj, sp = adjustSpec(), L = yarnOpts().limits, changes = [], err = '';
+  if (!sp) return { ok: false, msg: '請選要調整的規格' };
+  var p = { kind: 'adjust', code: sp.code, type: sp.type, name: sp.name, perDay: '', recipe: [], ratioLo: '', ratioHi: '', denierLo: '', denierHi: '', effDate: a.eff, reason: a.reason.trim(), note: state.note };
+  if (a.perDay.trim() !== '') {
+    var n = parseQty(a.perDay);
+    if (n == null) err = '用料請填數字';
+    else if (n !== sp.perDay) { p.perDay = n; changes.push(['每台每日用料', fmt(sp.perDay) + ' kg', fmt(n) + ' kg']); }
+  }
+  [['倍數', 'ratio', a.rLo, a.rHi], ['丹尼', 'denier', a.dLo, a.dHi]].forEach(function (f) {
+    if (err || (f[2].trim() === '' && f[3].trim() === '')) return;
+    var lo = specNum(f[2], f[0] + '下限', L[f[1]]), hi = specNum(f[3], f[0] + '上限', L[f[1]]);
+    err = lo.err || hi.err || (lo.v > hi.v ? f[0] + '下限不能大於上限' : '');
+    if (err || (sp.limits[f[0] + '下限'] === lo.v && sp.limits[f[0] + '上限'] === hi.v)) return;
+    p[f[1] + 'Lo'] = lo.v; p[f[1] + 'Hi'] = hi.v; changes.push([f[0], limitLabel(sp.limits, f[0]), lo.v + '～' + hi.v]);
+  });
+  var rs = a.recipe ? recipeState(a.recipe) : null;
+  if (rs && !err) {
+    err = rs.err;
+    if (!err) {
+      var rows = recipePayload(rs.rows), sig = function (l) { return l.map(function (x) { return gkey(x) + '=' + x.ratio; }).sort().join(';'); };
+      if (sig(rows) !== sig(sp.recipe)) { p.recipe = rows; changes.push(['配方', recipeLabel(sp.recipe), recipeLabel(rows)]); }
+    }
+  }
+  if (!err && !changes.length) err = '還沒改到任何項目';
+  if (!err && !(/^\d{4}-\d{2}-\d{2}$/.test(a.eff) && a.eff >= d.minDate && a.eff <= (d.maxEffDate || d.today))) err = '請選開始日期（' + md(d.minDate) + '～' + md(d.maxEffDate || d.today) + '）';
+  if (!err && !p.reason) err = '請填調整原因';
+  return { ok: !err, msg: err || '改 ' + changes.length + ' 項，可以送出', sp: sp, changes: changes, payload: p, rs: rs };
+}
+function refreshAdjust(c) {
+  var a = state.ap.adj, sp = adjustSpec(), at = function (id) { return document.getElementById(id); };
+  at('jbody').hidden = !sp;
+  if (!sp) { at('jnow').innerHTML = ''; return; }
+  var twin = state.data.adjust.filter(function (x) { return x.name === sp.name && x.code !== sp.code; });
+  at('jnow').innerHTML = '<div class="apname">目前：每台每日用料 <b>' + fmt(sp.perDay) + ' kg</b><br>配方：' + esc(recipeLabel(sp.recipe)) +
+    '<br>倍數：' + esc(limitLabel(sp.limits, '倍數')) + '　丹尼：' + esc(limitLabel(sp.limits, '丹尼')) + '</div>';
+  at('jper').placeholder = '目前 ' + fmt(sp.perDay);
+  at('jrbtn').textContent = a.recipe ? '配方不改了' : '配方要改（帶入目前配方）';
+  at('jrbox').hidden = !a.recipe;
+  if (a.recipe) {
+    var s = at('jsum'), sum = c.rs ? c.rs.sum : recipeState(a.recipe).sum;
+    s.textContent = (sum == null ? '' : '加總 ' + fmt(sum) + '%') + (twin.length ? '　⚠ ' + twin.map(function (x) { return x.type; }).join('、') + '也有「' + sp.name + '」，配方共用會一起改' : '');
+    s.className = 'apsum ' + (sum === 100 ? 'ok' : 'bad');
+  }
 }
 /* ---- 新規格的 02 欄位（V14，Chair 2026/11/30）：規則與後端 validateYarnSpec_／specNum_ 相同 ---- */
 function yarnOpts() {
@@ -977,14 +1075,11 @@ function checkApply() {
     var dup = g && brand && g.brands.some(function (b) { return normBrand(b) === normBrand(brand); });
     return { ok: !!g && !!brand && !dup, dup: dup, group: g, msg: !g ? '請選原料' : !brand ? '請填新廠牌' : dup ? '這家廠牌已經有了' : '可以送出' };
   }
+  if (ap.kind === 'adjust') return checkAdjust();
   var yc = yarnCheck(), name = yc.name;
   var dupSpec = !!name && d.specs.some(function (sp) { return sp.type === ap.type && sp.name === name; });
   var reuseOk = !!name && d.recipeNames.indexOf(name) >= 0;
-  var filled = ap.recipe.filter(function (r) { return r.key || String(r.ratio).trim() !== ''; });
-  var half = filled.some(function (r) { return !r.key || parseQty(r.ratio) == null || !(parseQty(r.ratio) > 0 && parseQty(r.ratio) <= 100); });
-  var keys = filled.map(function (r) { return r.key; });
-  var twice = keys.some(function (k, i) { return k && keys.indexOf(k) !== i; });
-  var sum = half ? null : filled.reduce(function (a, r) { return addQty(a, parseQty(r.ratio)); }, 0);
+  var rs = recipeState(ap.recipe), filled = rs.rows, half = rs.half, twice = rs.twice, sum = rs.sum;
   var perOk = ap.perDay.trim() === '' || parseQty(ap.perDay) != null;
   var recipeOk = filled.length ? (!half && !twice && sum === 100) : reuseOk;
   var msg = !ap.type ? '請選機台' : yc.err ? yc.err : dupSpec ? '這個規格已經有了' : !perOk ? '用料請填數字' :
@@ -1000,7 +1095,9 @@ function refreshApply() {
   app.querySelectorAll('[data-type]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.type === ap.type)); });
   document.getElementById('apSpec').hidden = ap.kind !== 'spec';
   document.getElementById('apBrand').hidden = ap.kind !== 'brand';
-  if (ap.kind === 'spec') {
+  document.getElementById('apAdjust').hidden = ap.kind !== 'adjust';
+  if (ap.kind === 'adjust') refreshAdjust(c);
+  else if (ap.kind === 'spec') {
     var y = ap.y, yc = c.yc;
     app.querySelectorAll('[data-yk]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.yk === y.kind)); });
     app.querySelectorAll('[data-ysz]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.ysz === y.size)); });
@@ -1025,13 +1122,18 @@ function refreshApply() {
 function applyPayload() {
   var ap = state.ap, c = checkApply();
   if (ap.kind === 'brand') return { kind: 'brand', category: c.group.category, group: c.group.group, brand: ap.brand.trim(), note: state.note };
+  if (ap.kind === 'adjust') return c.payload;
   return Object.assign({ kind: 'spec', type: ap.type, name: c.name, fullName: c.yc.fullName, perDay: ap.perDay.trim() === '' ? '' : parseQty(ap.perDay), note: state.note,
-           recipe: c.filled.map(function (r) { var g = groupByKey(r.key); return { category: g.category, group: g.group, ratio: parseQty(r.ratio) }; }) },
+           recipe: recipePayload(c.filled) },
            c.yc.payload); // 後端會用 02 欄位重新組名稱，name／fullName 只給確認畫面與示範模式用
 }
 function openApplyConfirm() {
   var p = applyPayload(), h = '<h3>確認送出申報？</h3>';
   if (p.kind === 'brand') h += '<table class="tbl"><tr><td>原料</td><td class="n">' + esc(p.group) + '</td></tr><tr><td>新廠牌</td><td class="n">' + esc(p.brand) + '</td></tr></table>';
+  else if (p.kind === 'adjust') h += '<div>' + esc(p.type + '　' + p.name) + '</div><table class="tbl">' + checkApply().changes.map(function (x) {
+      return '<tr class="c"><td colspan="2">' + esc(x[0]) + '</td></tr><tr class="g"><td>原本</td><td class="n" style="white-space:normal">' + esc(x[1]) + '</td></tr>' +
+        '<tr class="g"><td>改成</td><td class="n" style="white-space:normal"><b>' + esc(x[2]) + '</b></td></tr>'; }).join('') +
+      '<tr class="c"><td>開始日期</td><td class="n">' + esc(p.effDate) + '</td></tr><tr><td>原因</td><td class="n" style="white-space:normal">' + esc(p.reason) + '</td></tr></table>';
   else h += '<table class="tbl"><tr><td>機台</td><td class="n">' + esc(p.type) + '</td></tr><tr><td>規格名稱</td><td class="n">' + esc(p.name) + '</td></tr>' +
     '<tr><td>02 品名規格</td><td class="n">' + esc(p.fullName) + '</td></tr>' +
     '<tr><td>倍數</td><td class="n">' + esc(p.ratioLo + '～' + p.ratioHi) + '</td></tr>' +
@@ -1039,7 +1141,7 @@ function openApplyConfirm() {
     '<tr><td>每台每日用料</td><td class="n">' + (p.perDay === '' ? '未填' : fmt(p.perDay) + ' kg') + '</td></tr></table>' +
     '<div class="sec">配方</div>' + (p.recipe.length ? '<table class="tbl">' + p.recipe.map(function (x) {
       return '<tr><td>' + esc(x.group) + '</td><td class="n">' + fmt(x.ratio) + '%</td></tr>'; }).join('') + '</table>' : '<div>沿用同名規格的配方</div>');
-  h += '<p class="hint">送出後要等管理者核准才會出現在表單裡。</p>';
+  h += '<p class="hint">' + (p.kind === 'adjust' ? '送出後要等管理者核准才會生效，舊的規格紀錄會保留。' : '送出後要等管理者核准才會出現在表單裡。') + '</p>';
   showDialog(h, function () {
     state.busy = true; refreshApply();
     var btn = document.getElementById('submit'); btn.textContent = '送出中…';
@@ -1341,7 +1443,7 @@ function submitYarnStock() {
 /* ================================================================
    七、查詢頁（?form=view）：用看的取代推播，開頁面不耗 LINE 額度；內容依角色由後端決定
    ================================================================ */
-var FORM_NAMES = { stock: '庫存盤點', receive: '進貨登錄', machine: '機台開機', yarn: '抽紗紀錄', yarnstock: '庫存紗盤點', denier: '丹尼回報', apply: '申報新規格' };
+var FORM_NAMES = { stock: '庫存盤點', receive: '進貨登錄', machine: '機台開機', yarn: '抽紗紀錄', yarnstock: '庫存紗盤點', denier: '丹尼回報', apply: '申報／規格調整' };
 function renderView() {
   var d = state.data, html = '';
   document.getElementById('meta').textContent = d.name + '・' + d.today + ' 查詢';
@@ -1395,7 +1497,7 @@ function viewYarnStock(v) { // Chair 2026/11/28：列紗種名稱、照刀距排
 
 function viewDenier(v) {
   var miss = 0;
-  v.slots.forEach(function (sl) { sl.plants.forEach(function (x) { if (!x.done && !(sl.date === v.current.date && sl.shift === v.current.shift)) miss++; }); });
+  v.slots.forEach(function (sl) { sl.plants.forEach(function (x) { if (!x.done && !x.off && !(sl.date === v.current.date && sl.shift === v.current.shift)) miss++; }); });
   var h = '<details class="cat vsec" open><summary><span class="cname">丹尼照片</span><span class="csum">' +
     (miss ? '<b style="color:var(--warn)">漏拍 ' + miss + ' 班</b>' : '沒有漏拍') + '</span></summary><div class="cbody"><table class="tbl">';
   v.slots.slice().reverse().forEach(function (sl) {
@@ -1404,6 +1506,7 @@ function viewDenier(v) {
     h += sl.plants.map(function (x) {
       return '<tr class="g"><td>' + esc(x.plant) + '</td><td class="n">' + (x.done ? (x.stop ? '停台 ' + esc(x.by)
         : '<a href="' + esc(x.link) + '" target="_blank" rel="noopener">看照片</a> ' + esc(x.by) + (x.count > 1 ? '（' + x.count + ' 張）' : ''))
+        : x.off ? '停機 <span class="hint">（' + esc(x.off.slice(5).replace('-', '/')) + ' 抽紗紀錄）</span>'
         : '<span style="color:var(--warn)">' + (now ? '還沒拍' : '漏拍') + '</span>') + '</td></tr>';
     }).join('');
   });
@@ -1416,7 +1519,7 @@ function viewDenier(v) {
 function renderDenier() {
   var d = state.data;
   state.dn = { plant: null, shift: d.shift, photo: null };
-  var firstTodo = d.plants.filter(function (pl) { return !d.done[d.shiftDate + '|' + d.shift + '|' + pl]; })[0];
+  var firstTodo = d.plants.filter(function (pl) { return !d.done[d.shiftDate + '|' + d.shift + '|' + pl] && !denierOff(d.shiftDate, d.shift, pl); })[0];
   state.dn.plant = firstTodo || d.plants[0];
   document.getElementById('meta').textContent = d.name + '・每廠每班拍一張白板丹尼區';
   var html = '<div class="extra" style="margin:0 0 12px"><span class="lbl">廠別</span><div class="ytabs">' + d.plants.map(function (pl) {
@@ -1425,12 +1528,11 @@ function renderDenier() {
     return '<button type="button" class="chip" data-dshift="' + esc(sh) + '">' + esc(sh) + '</button>'; }).join('') + '</div>' +
     '<p class="hint" style="margin:6px 0 0">系統已依時間先選好；晚班在隔天早上拍，日期記上班那天。</p></div>';
   html += '<div class="extra" style="margin:0 0 12px"><label for="ddate" class="lbl">日期（上班那天）</label>' +
-    '<div class="datebar"><input type="date" id="ddate" value="' + d.shiftDate + '" min="' + d.minDate + '" max="' + d.today + '"></div></div>';
+    '<div class="datebar"><input type="date" id="ddate" value="' + d.shiftDate + '" min="' + d.minDate + '" max="' + d.today + '"></div><p class="hint" id="dstat" style="margin:8px 0 0" aria-live="polite"></p></div>';
   html += '<div class="extra"><span class="lbl">白板丹尼區照片</span><label class="photo-btn" style="margin-top:6px">📷 拍丹尼區<input type="file" accept="image/*" capture="environment" id="dphoto" hidden></label>' +
     '<div class="photo-prev" id="dprev"></div><p class="hint">四個黑角都要入鏡、正對板子；只拍丹尼區，不要拍到人。</p></div>';
   html += '<div class="extra"><span class="lbl">這班停台？</span><button type="button" class="btn" id="dstop" style="margin-top:6px">本班停台（不用拍）</button>' +
     '<p class="hint">整班沒開機、沒有丹尼可拍時按這個，系統就不會當成漏拍。</p></div>';
-  html += '<p class="hint" id="dstat"></p>';
   app.innerHTML = html;
   app.addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
@@ -1456,17 +1558,20 @@ function renderDenier() {
   };
   refreshDenier();
 }
+/* 整廠停機（後端依抽紗紀錄判斷）→ 依據的紀錄日；沒停機回 undefined */
+function denierOff(day, shift, plant) { return (state.data.off || {})[day + '|' + shift + '|' + plant]; }
 function refreshDenier() {
   var d = state.data, dn = state.dn, day = document.getElementById('ddate').value;
   app.querySelectorAll('[data-dplant]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.dplant === dn.plant)); });
   app.querySelectorAll('[data-dshift]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.dshift === dn.shift)); });
-  var done = d.done[day + '|' + dn.shift + '|' + dn.plant];
-  document.getElementById('dstat').innerHTML = !done ? '這班還沒拍。' : done.stop
+  var done = d.done[day + '|' + dn.shift + '|' + dn.plant], off = denierOff(day, dn.shift, dn.plant);
+  document.getElementById('dstat').innerHTML = !done ? (off
+      ? '<b>' + esc(dn.plant) + '廠停機，這班不用拍。</b>（依 ' + esc(off.slice(5).replace('-', '/')) + ' 抽紗紀錄）如果這班有開機，照常拍照送出即可。' : '這班還沒拍。') : done.stop
     ? '這班已由 ' + esc(done.by) + ' 在 ' + esc(done.time) + ' 記為停台；後來有開機，拍照送出會以照片為準。'
     : '這班已由 ' + esc(done.by) + ' 在 ' + esc(done.time) + ' 拍過' + (done.count > 1 ? '（共 ' + done.count + ' 張）' : '') + '，再送會多存一張。';
   document.getElementById('dstop').disabled = state.busy || !validDate(day);
   var ok = validDate(day) && !!dn.photo;
-  document.getElementById('prog').innerHTML = state.busy ? '送出中…' : !validDate(day) ? '日期要在 ' + md(d.minDate) + '～今天' : !dn.photo ? '還沒拍照' : '<b>' + esc(dn.plant) + ' ' + esc(dn.shift) + '</b> 可以送出';
+  document.getElementById('prog').innerHTML = state.busy ? '送出中…' : !validDate(day) ? '日期要在 ' + md(d.minDate) + '～今天' : !dn.photo ? (off && !done ? '停機，不用拍' : '還沒拍照') : '<b>' + esc(dn.plant) + ' ' + esc(dn.shift) + '</b> 可以送出';
   document.getElementById('submit').disabled = state.busy || !ok;
 }
 function submitDenier(stop) {
@@ -1507,13 +1612,14 @@ function demoCall(action, extra) {
       '色母|白色母': { base: 80, receipts: 0, usage: 70, theo: 10 }, '色母|黑色母': { base: 30, receipts: 0, usage: 0, theo: 30 }
     };
     if (action === 'init' && extra.form === 'denier') return ok(Object.assign(base, { form: 'denier', name: '示範組長', plants: ['如興', '晶磊'], shifts: ['早班', '晚班'],
-      shift: '早班', shiftDate: base.today, done: (function () { var o = {}; o[base.today + '|早班|如興'] = { by: '示範組長', time: '11-03 15:20', count: 1 }; return o; })() }));
+      shift: '早班', shiftDate: base.today, done: (function () { var o = {}; o[base.today + '|早班|如興'] = { by: '示範組長', time: '11-03 15:20', count: 1 }; return o; })(),
+      off: (function () { var o = {}; o[base.today + '|早班|晶磊'] = '2026-11-02'; return o; })() }));
     if (action === 'submitDenier') return ok({ ok: true, stop: !!extra.stop, url: extra.stop ? '' : '#',
       fileName: extra.stop ? '本班停台（不用拍）' : '丹尼_' + extra.plant + '_' + extra.date.replace(/-/g, '') + '_' + extra.shift + '.jpg' });
     if (action === 'init' && extra.form === 'view') return ok(Object.assign(base, { form: 'view', name: '示範主管', forms: ['stock', 'receive', 'machine', 'yarn', 'yarnstock', 'denier'],
       denier: { current: { date: base.today, shift: '早班' }, slots: [{ date: '2026-11-02', shift: '早班', plants: [{ plant: '如興', done: true, by: '示範組長', link: '#', count: 1 }, { plant: '晶磊', done: false }] },
         { date: '2026-11-02', shift: '晚班', plants: [{ plant: '如興', done: true, by: '示範組長', link: '#', count: 2 }, { plant: '晶磊', done: true, by: '示範組長', link: '#', count: 1 }] },
-        { date: base.today, shift: '早班', plants: [{ plant: '如興', done: true, by: '示範組長', link: '#', count: 1 }, { plant: '晶磊', done: false }] }] },
+        { date: base.today, shift: '早班', plants: [{ plant: '如興', done: true, by: '示範組長', link: '#', count: 1 }, { plant: '晶磊', done: false, off: '2026-11-03' }] }] },
       days: { problems: [], machineTime: '2026-11-03 08:30:00', list: [
         { category: 'PP', group: 'PP 均聚粒', unit: 'kg', theo: 228.13, counted: true, days: 0, runout: '11/04', lead: 14, short: true, reserve: 0 },
         { category: 'PE', group: 'HDPE 粒', unit: 'kg', theo: 2410, counted: true, days: 9, runout: '11/13', lead: 10, short: true, reserve: 500 },
@@ -1569,10 +1675,14 @@ function demoCall(action, extra) {
       ok(Object.assign(base, { form: 'apply', groups: groups, types: ['傳統型', '高速型'], recipeNames: ['規格A', '規格B', '規格C', '920小'],
         specs: [{ type: '傳統型', name: '規格A' }, { type: '傳統型', name: '規格B' }, { type: '傳統型', name: '規格C' }, { type: '高速型', name: '規格A' },
                 { type: '高速型', name: '規格C' }, { type: '高速型', name: '920小' }],
+        maxEffDate: addDays(today, 60), adjust: [
+          { code: 'T-A', type: '傳統型', name: '規格A', perDay: 300, limits: {}, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }] },
+          { code: 'H-A', type: '高速型', name: '規格A', perDay: 600, limits: {}, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 90 }, { category: 'PE', group: 'HDPE 粒', ratio: 10 }] },
+          { code: '311040109202', type: '高速型', name: '920小', perDay: 500, limits: { '倍數下限': 5.6, '倍數上限': 5.7, '丹尼下限': 830, '丹尼上限': 850 }, recipe: [{ category: 'PP', group: 'PP 均聚粒', ratio: 100 }] }],
         mine: [{ time: '2026-11-01 10:00:00', title: '新規格「高速型 規格B」', status: '已核准', reason: '' }] }));
     }
     else if (action === 'submitApply') ok({ ok: true, applyId: 'DEMO-A' + Date.now().toString().slice(-6),
-      title: extra.kind === 'brand' ? '新廠牌「' + extra.group + '／' + extra.brand + '」' : '新規格「' + extra.type + ' ' + extra.name + '」' });
+      title: extra.kind === 'adjust' ? '規格調整「' + extra.type + ' ' + extra.name + '」' : extra.kind === 'brand' ? '新廠牌「' + extra.group + '／' + extra.brand + '」' : '新規格「' + extra.type + ' ' + extra.name + '」' });
     else if (action === 'init') ok(Object.assign(base, { form: 'stock', items: items, ledger: ledger, bigChangeRatio: 0.5, categories: [
         { category: 'PP', cycle: 7, due: true, lastTime: '2026-10-27 09:30:00' }, { category: 'PE', cycle: 7, due: true, lastTime: '2026-10-27 09:30:00' },
         { category: '碳酸鈣', cycle: 14, due: false, lastTime: '2026-10-27 09:30:00' }, { category: '色母', cycle: 30, due: false, lastTime: '2026-10-20 09:30:00' }] }));
