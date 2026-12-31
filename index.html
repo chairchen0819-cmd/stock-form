@@ -194,17 +194,18 @@
   .sheet { background: #fff; color: #000; padding: 12px; border-radius: 6px; }
   .sheet h2 { margin: 0 0 4px; text-align: center; font-size: 20px; letter-spacing: .1em; }
   .sheet .info { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: 13px; margin-bottom: 6px; }
-  .sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
-  .sheet th, .sheet td { border: 1px solid #555; padding: 0 1px; height: var(--rh); line-height: 1.1; text-align: center; }
+  /* 螢幕預覽＝紙張的縮小版：--w 是紙面內容寬度（186mm），字與列高同比例縮 */
+  .sheet { --w: min(100vw - 56px, 504px); }
+  .sheet table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: calc(var(--w) * var(--fs) / 527); }
+  .sheet th, .sheet td { border: 1px solid #555; padding: 0; height: calc(var(--w) * var(--rh) / 186); line-height: 1.1; text-align: center; white-space: nowrap; overflow: hidden; }
   .sheet th { background: #e6e6e6; }
-  .sheet td.nm { text-align: left; padding-left: 3px; overflow-wrap: anywhere; }
-  .sheet td.q { font-weight: 700; }
-  .sheet .rest { margin: 6px 0 0; font-size: 13px; }
-  .sheet .foot i { flex: 1; }
-  .sheet .no { width: 7%; } .sheet .pt { width: 9%; } .sheet .qt { width: 12%; }
-  .sheet .c3 .no { width: 5%; } .sheet .c3 .pt, .sheet .c3 .qt { width: 8%; }
+  .sheet td.nm { text-align: left; padding-left: .2em; }
+  .sheet td.nm small { font-size: .65em; }
+  .sheet td.q { font-weight: 900; font-size: 1.1em; }
+  .sheet .no { width: calc(100% / var(--cols) * .13); } .sheet .pt { width: calc(100% / var(--cols) * .175); } .sheet .qt { width: calc(100% / var(--cols) * .24); }
   .sheet .gap { border-left: 3px double #000; }
-  .sheet .foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 10px; font-size: 14px; }
+  .sheet .rest { margin: 6px 0 0; font-size: 13px; }
+  .sheet .foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 14px; font-size: 14px; }
   .sheet .foot span { flex: 1; border-bottom: 1px solid #000; padding-bottom: 2px; }
   @page { size: A4 portrait; margin: 12mm; }
   @media print {
@@ -212,7 +213,8 @@
     body.printing header, body.printing .noprint { display: none; }
     body.printing main { max-width: none; margin: 0; padding: 0; }
     .sheet { padding: 0; border-radius: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .sheet h2 { font-size: 16pt; } .sheet .info { font-size: 10.5pt; } .sheet table { font-size: var(--fs); } .sheet .foot { font-size: 11pt; margin-top: 6mm; } .sheet .rest { font-size: 11pt; }
+.sheet h2 { font-size: 16pt; } .sheet .info { font-size: 11pt; } .sheet table { font-size: calc(var(--fs) * 1pt); }
+    .sheet th, .sheet td { height: calc(var(--rh) * 1mm); } .sheet .rest { font-size: 11pt; margin-top: 2mm; } .sheet .foot { font-size: 12pt; margin-top: 6mm; }
   }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } details.cat > summary::after { transition: none; } }
 </style>
@@ -1511,29 +1513,44 @@ function renderYarnPrint() {
     '<p class="hint">紙張選 A4、直式。沒有印表機可在列印畫面選「儲存為 PDF」。</p></div>' + yarnSheet(v);
   document.getElementById('doPrint').onclick = function () { window.print(); };
 }
-/* 只列有庫存的（Chair 2026/12/31），0 板合併成一行、沒盤到的另外列名；照刀距由上往下、再往右一欄；列高依筆數縮放，維持一頁 */
+/* 只列有庫存的（Chair 2026/12/31），0 板合併成一行、沒盤到的另外列名；照刀距由上往下、再往右一欄。
+   固定一張 A4、字盡量大（同日 Chair）：2 欄、3 欄各算「列高」與「欄寬」容得下的字級，取較大的排法（65 種以上會變 3 欄）。
+   表格可用高 218mm、寬 527pt；一組欄位寬約 13em，放不下的長名稱只縮那一格。 */
+var SHEET_NAME_EM = 5.5;
+function sheetFit(n) {
+  return [2, 3].map(function (cols) {
+    var rows = Math.max(1, Math.ceil(n / cols)), rh = Math.min(13, 218 / (rows + 1));
+    return { cols: cols, rows: rows, rh: rh, fs: Math.min(20, rh * 2.835 / 1.35, 527 / cols / 13) };
+  }).reduce(function (a, b) { return b.fs > a.fs ? b : a; });
+}
+/* 名稱寬度（em）：中文 1、英數 .6；括號註記用小字 .65 */
+function emWidth(t) { return Array.from(t).reduce(function (a, ch) { return a + (ch.charCodeAt(0) < 128 ? .6 : 1); }, 0); }
+function sheetName(t) {
+  var m = /^(.*?)(（.*）)?$/.exec(t), w = emWidth(m[1]) + emWidth(m[2] || '') * .65;
+  return '<span' + (w > SHEET_NAME_EM ? ' style="font-size:' + (SHEET_NAME_EM / w).toFixed(3) + 'em"' : '') + '>' + esc(m[1]) + (m[2] ? '<small>' + esc(m[2]) + '</small>' : '') + '</span>';
+}
 function yarnSheet(v) {
   var list = v.items.filter(function (x) { return x.pallets > 0; }), miss = v.items.filter(function (x) { return x.pallets == null; }), zero = v.items.length - list.length - miss.length;
-  var n = list.length, cols = n > 80 ? 3 : 2, rows = Math.ceil(n / cols), i, c, h = '';
-  var rh = Math.min(10.5, 195 / (rows + 1)), total = list.reduce(function (a, x) { return addQty(a, x.pallets); }, 0);
+  var n = list.length, fit = sheetFit(n), cols = fit.cols, rows = fit.rows, i, c, h = '';
+  var total = list.reduce(function (a, x) { return addQty(a, x.pallets); }, 0);
   // 同名同刀距、只差機型的（例：840大 高速型／傳統型）要標機型，不然紙上分不出來
   var twin = function (x) { return x.type && v.items.some(function (y) { return y !== x && y.name === x.name && y.pitch === x.pitch; }) ? '（' + x.type.replace('型', '') + '）' : ''; };
-  for (c = 0; c < cols; c++) h += '<th class="no' + (c ? ' gap' : '') + '">No.</th><th>紗種名稱</th><th class="pt">刀距<br>mm</th><th class="qt">棧板數</th>';
+  for (c = 0; c < cols; c++) h += '<th class="no' + (c ? ' gap' : '') + '">序</th><th>紗種名稱</th><th class="pt">刀距</th><th class="qt">棧板</th>';
   h = '<tr>' + h + '</tr>';
   for (i = 0; i < rows; i++) {
     h += '<tr>';
     for (c = 0; c < cols; c++) {
       var k = c * rows + i, x = list[k], g = c ? ' class="gap"' : '';
-      h += x ? '<td' + g + '>' + (k + 1) + '</td><td class="nm">' + esc(x.name + twin(x)) + '</td><td>' + (x.pitch == null ? '' : Number(x.pitch).toFixed(1)) + '</td><td class="q">' + fmt(x.pallets) + '</td>'
+      h += x ? '<td' + g + '>' + (k + 1) + '</td><td class="nm">' + sheetName(x.name + twin(x)) + '</td><td>' + (x.pitch == null ? '' : Number(x.pitch).toFixed(1)) + '</td><td class="q">' + fmt(x.pallets) + '</td>'
              : '<td' + g + '></td><td></td><td></td><td></td>';
     }
     h += '</tr>';
   }
-  return '<div class="sheet" style="--rh:' + rh.toFixed(2) + 'mm;--fs:' + Math.min(14, rh * 1.4).toFixed(1) + 'pt"><h2>庫存紗盤點表</h2>' +
+  return '<div class="sheet" style="--cols:' + cols + ';--rh:' + fit.rh.toFixed(2) + ';--fs:' + fit.fs.toFixed(2) + '"><h2>庫存紗盤點表</h2>' +
     '<div class="info"><span>盤點日：' + esc(v.date || v.time.slice(0, 10)) + '</span><span>盤點人：' + esc(v.by) + '</span><span>送出：' + esc(v.time.slice(0, 16)) + '</span><span><b>合計 ' + fmt(total) + ' 板</b></span></div>' +
-    '<table class="' + (cols === 3 ? 'c3' : 'c2') + '">' + h + '</table>' +
-    '<p class="rest">' + (n ? (zero ? '其餘 ' + zero + ' 種 0 板' : '全部規格都有庫存') : zero ? '全部 ' + zero + ' 種都是 0 板' : '') + (miss.length ? '<br>這次沒盤到 ' + miss.length + ' 種：' + esc(miss.map(function (x) { return x.name + twin(x); }).join('、')) : '') + '</p>' +
-    '<div class="foot"><span>備註：</span></div><div class="foot"><i></i><span>主管簽名：</span></div></div>';
+    '<table>' + h + '</table>' +
+    '<p class="rest">' + (n ? (zero ? '其餘 ' + zero + ' 種 0 板' : '全部規格都有庫存') : zero ? '全部 ' + zero + ' 種都是 0 板' : '') + (miss.length ? '<br>這次沒盤到 ' + miss.length + ' 種：' + esc(miss.slice(0, 10).map(function (x) { return x.name + twin(x); }).join('、')) + (miss.length > 10 ? '…' : '') : '') + '</p>' +
+    '<div class="foot"><span>備註：</span><span>主管簽名：</span></div></div>';
 }
 
 /* ================================================================
